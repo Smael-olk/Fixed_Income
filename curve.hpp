@@ -36,18 +36,22 @@ struct Bucket {
     // g(x) :  deviation of the forward from the bucket average.
     double g(double x) const {
         switch(kind){
+            
             case RegionKind::Quadratic: 
-                return g0 * (1.0 - 4.0*x + 3.0*x*x) + g1 * (-2.0*x + 3.0*x*x);
-            case RegionKind::FlatThenCurve: {
+                return g0 * (1.0 - 4.0*x + 3.0*x*x) + g1 * (-2.0*x + 3.0*x*x); // standard quadratic basis 
+            
+                case RegionKind::FlatThenCurve: { // between 0 and eta : stepwise, 
                 if(x<=eta) return g0;
                 double u = (x-eta)/(1.0-eta);
                 return g0 + (g1-g0)*u*u;
             }
+
             case RegionKind::CurveThenFlat: {
                 if (x>= eta) return g1;
                 double u = (eta-x)/eta;
                 return g1 + (g0-g1)*u*u;
             }
+            
             case RegionKind::Bowl:{
                 if (x<= eta){
                     double u = (eta-x)/eta;
@@ -94,13 +98,14 @@ struct Bucket {
     }
 };
 
+// classify a bucket into one of Hagan-West's four cases.
 static Bucket::RegionKind classify(double g0, double g1, double& out_eta, double& out_a){
     const double TINY = 1e-12;
     out_eta =0.0; out_a = 0.0;
 
     // Both ends on the same side of the average : the curve dips to a common
     //level in between and comes back(bowl)
-    if ((g0 >=0.0 & g1 >= 0.0) || (g0<= 0.0 && g1<= 0.0)){
+    if ((g0 >=0.0 && g1 >= 0.0) || (g0<= 0.0 && g1<= 0.0)){
         double sum = g0+g1;
         if(std::fabs(sum)<TINY) return Bucket::RegionKind::Quadratic;
         double eta = g1/sum;
@@ -133,4 +138,63 @@ static Bucket::RegionKind classify(double g0, double g1, double& out_eta, double
         }
     }
     return Bucket::RegionKind::Quadratic;
+}
+
+
+class Curve {
+    public :
+        std::vector<double> times;
+        std::vector<double> yields;
+        std::vector<double> forwards;
+        Interp interp = Interp::LinearZero;
+
+        Curve() = default;
+        Curve(std::vector<double> t, std::vector<double> y,std::vector<double> f, Interp i):
+        times(std::move(t)), yields(std::move(y)), forwards(std::move(f)), interp(i) {}
+
+        std::vector<Bucket> buckets() const;
+        double integrated(double t) const;
+        double linear_zero(double t) const;
+
+        double df(double t) const {return std::exp(-integrated(t)); }
+        double zero(double t) const  {
+            if (t<=0) return inst_forward(0.0);
+            return integrated(t)/t;
+        }
+        double inst_forward(double t) const;
+        
+};
+
+inline std::vector<Bucket> Curve::buckets() const {
+    size_t n = times.size();
+    if (n==0) return {};
+
+    std::vector<double> edges;
+    edges.reserve(n+1);
+    edges.push_back(0.0);
+    edges.insert(edges.end(), times.begin(), times.end());
+
+    std::vector<double> discrete(n);
+    for(size_t i=0; i<n; ++i){
+        double previous = (i==0) ? 0.0 : yields[i-1];
+        discrete[i] = (yields[i] - previous) / (edges[i+1]-edges[i]);
+    }
+
+    std::vector<double> node(n+1, 0.0);
+    for (size_t j =0; j<n; ++j) {
+        double before = edges[j-1], here = edges[j], after = edges[j+1];
+        double span = after - before;
+        node[j] = (here-before) / span * discrete[j] + (after-here)/ span * discrete[j-1];
+        
+    }
+    if (n>=1){
+        node[0] = discrete[0] - 0.5* (node[std::min<size_t>(1,n)])-discrete[0];
+        node[n] = discrete[n-1] -0.5*(node[n-1] - discrete[n-1]);
+    }
+    auto collar = [](double v, double limit){
+        return std::max(0.0, std::min(v, 2.0 * std::max(limit, 0.0)));
+    };
+    node[0] = collar(node[0], discrete[0]);
+    node[n] = collar(node[n])
+
 }
